@@ -1,0 +1,196 @@
+name: Jarvis APK
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/jarvis
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.example.jarvis'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.jarvis'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+              <queries>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+              </queries>
+              <application android:label="Джарвис"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/jarvis/MainActivity.kt <<'EOF'
+          package com.example.jarvis
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.AlarmClock
+          import android.provider.MediaStore
+          import android.speech.RecognizerIntent
+          import android.speech.tts.TextToSpeech
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          class MainActivity : Activity() {
+              private lateinit var tts: TextToSpeech
+              private lateinit var output: TextView
+              private val ru = Locale("ru", "RU")
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  output = TextView(this).apply {
+                      text = "Нажмите и говорите"
+                      textSize = 20f
+                      gravity = Gravity.CENTER
+                      setPadding(40, 40, 40, 80)
+                  }
+                  val button = Button(this).apply {
+                      text = "🎤 Джарвис"
+                      textSize = 24f
+                      setOnClickListener { listen() }
+                  }
+                  setContentView(LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      addView(output)
+                      addView(button)
+                  })
+                  tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts.language = ru }
+              }
+
+              private fun listen() {
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                  try { startActivityForResult(i, 1) }
+                  catch (e: Exception) { say("На телефоне нет распознавания речи") }
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+                  super.onActivityResult(request, result, data)
+                  if (request != 1 || result != RESULT_OK) return
+                  val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                      ?.firstOrNull() ?: return
+                  handle(text.lowercase(ru))
+              }
+
+              private fun handle(c: String) {
+                  when {
+                      "таймер" in c -> {
+                          val n = Regex("\\d+").find(c)?.value?.toInt() ?: 1
+                          val seconds = when {
+                              "сек" in c -> n
+                              "час" in c -> n * 3600
+                              else -> n * 60
+                          }
+                          say("Ставлю таймер")
+                          open(Intent(AlarmClock.ACTION_SET_TIMER)
+                              .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                              .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+                      }
+                      "врем" in c || "который час" in c ->
+                          say("Сейчас " + SimpleDateFormat("HH:mm", ru).format(Date()))
+                      "дата" in c || "число" in c ->
+                          say("Сегодня " + SimpleDateFormat("d MMMM, EEEE", ru).format(Date()))
+                      "youtube" in c || "ютуб" in c -> {
+                          say("Открываю YouTube")
+                          web("https://youtube.com")
+                      }
+                      "камер" in c -> {
+                          say("Открываю камеру")
+                          open(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+                      }
+                      "найди" in c -> {
+                          val q = c.substringAfter("найди").trim()
+                          say("Ищу $q")
+                          web("https://www.google.com/search?q=" + Uri.encode(q))
+                      }
+                      "привет" in c -> say("Здравствуйте, сэр")
+                      else -> say("Пока не умею: $c")
+                  }
+              }
+
+              private fun web(url: String) = open(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+
+              private fun open(i: Intent) {
+                  try { startActivity(i) }
+                  catch (e: Exception) { say("Не получилось открыть") }
+              }
+
+              private fun say(s: String) {
+                  output.text = s
+                  tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
+              }
+
+              override fun onDestroy() {
+                  tts.shutdown()
+                  super.onDestroy()
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
