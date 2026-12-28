@@ -54,6 +54,7 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
@@ -74,6 +75,17 @@ jobs:
           package com.example.jarvis
 
           import android.app.Activity
+          import android.app.AlertDialog
+          import android.hardware.camera2.CameraCharacteristics
+          import android.hardware.camera2.CameraManager
+          import android.os.BatteryManager
+          import android.provider.Settings
+          import android.widget.EditText
+          import android.widget.ScrollView
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
           import android.content.Intent
           import android.net.Uri
           import android.os.Bundle
@@ -107,11 +119,20 @@ jobs:
                       textSize = 24f
                       setOnClickListener { listen() }
                   }
-                  setContentView(LinearLayout(this).apply {
+                  val keyButton = Button(this).apply {
+              text = "Ключ ИИ"
+              setOnClickListener { askKey() }
+          }
+                  val box = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
                       addView(output)
                       addView(button)
+                    addView(keyButton)
+                  }
+                  setContentView(ScrollView(this).apply {
+                    isFillViewport = true
+                    addView(box)
                   })
                   tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts.language = ru }
               }
@@ -136,6 +157,20 @@ jobs:
 
               private fun handle(c: String) {
                   when {
+                      "фонарик" in c -> torch("выключи" !in c)
+                      "заряд" in c || "батаре" in c -> {
+                          val b = getSystemService(BATTERY_SERVICE) as BatteryManager
+                          say("Заряд " + b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " процентов")
+                      }
+                      "открой wi-fi" in c || "открой вайфай" in c -> open(Intent(Settings.ACTION_WIFI_SETTINGS))
+                      "открой блютуз" in c || "открой bluetooth" in c -> open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                      "открой настройки" in c -> open(Intent(Settings.ACTION_SETTINGS))
+                      "открой карт" in c -> web("geo:0,0?q=")
+                      "открой телефон" in c -> open(Intent(Intent.ACTION_DIAL))
+                      "открой сообщения" in c -> open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
+                      "открой календарь" in c -> open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
+                      "открой калькулятор" in c -> open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR))
+                      "открой музыку" in c -> open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC))
                       "таймер" in c -> {
                           val n = Regex("\\d+").find(c)?.value?.toInt() ?: 1
                           val seconds = when {
@@ -148,9 +183,9 @@ jobs:
                               .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
                               .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
                       }
-                      "врем" in c || "который час" in c ->
+                      "который час" in c || "сколько времени" in c ->
                           say("Сейчас " + SimpleDateFormat("HH:mm", ru).format(Date()))
-                      "дата" in c || "число" in c ->
+                      "какая дата" in c || "какое число" in c || "какое сегодня число" in c ->
                           say("Сегодня " + SimpleDateFormat("d MMMM, EEEE", ru).format(Date()))
                       "youtube" in c || "ютуб" in c -> {
                           say("Открываю YouTube")
@@ -166,8 +201,59 @@ jobs:
                           web("https://www.google.com/search?q=" + Uri.encode(q))
                       }
                       "привет" in c -> say("Здравствуйте, сэр")
-                      else -> say("Пока не умею: $c")
+                      else -> askAi(c)
                   }
+              }
+
+              private fun torch(on: Boolean) {
+                  try {
+                      val m = getSystemService(CAMERA_SERVICE) as CameraManager
+                      val id = m.cameraIdList.first {
+                          m.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                      }
+                      m.setTorchMode(id, on)
+                      say(if (on) "Фонарик включён" else "Фонарик выключен")
+                  } catch (e: Exception) { say("Не получилось управлять фонариком") }
+              }
+
+              private fun prefs() = getSharedPreferences("jarvis", MODE_PRIVATE)
+
+              private fun askKey() {
+                  val input = EditText(this)
+                  input.hint = "Вставьте ключ Gemini"
+                  AlertDialog.Builder(this).setTitle("Ключ ИИ").setView(input)
+                      .setPositiveButton("Сохранить") { _, _ ->
+                          prefs().edit().putString("key", input.text.toString().trim()).apply()
+                      }
+                      .setNegativeButton("Отмена", null).show()
+              }
+
+              private fun askAi(q: String) {
+                  val key = prefs().getString("key", "") ?: ""
+                  if (key.isEmpty()) { say("Добавьте ключ ИИ кнопкой внизу"); return }
+                  output.text = "Думаю..."
+                  Thread {
+                      val answer = try {
+                          val con = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
+                              .openConnection() as HttpURLConnection
+                          con.requestMethod = "POST"
+                          con.connectTimeout = 15000
+                          con.readTimeout = 60000
+                          con.doOutput = true
+                          con.setRequestProperty("Content-Type", "application/json")
+                          con.setRequestProperty("x-goog-api-key", key)
+                          val part = JSONObject().put("text", "Ответь по-русски, кратко, без разметки: " + q)
+                          val body = JSONObject().put("contents",
+                              JSONArray().put(JSONObject().put("parts", JSONArray().put(part))))
+                          con.outputStream.use { it.write(body.toString().toByteArray()) }
+                          if (con.responseCode != 200) "Ошибка ИИ, код " + con.responseCode
+                          else JSONObject(con.inputStream.bufferedReader().readText())
+                              .getJSONArray("candidates").getJSONObject(0)
+                              .getJSONObject("content").getJSONArray("parts")
+                              .getJSONObject(0).getString("text")
+                      } catch (e: Exception) { "Нет связи с ИИ" }
+                      runOnUiThread { if (!isDestroyed) say(answer) }
+                  }.start()
               }
 
               private fun web(url: String) = open(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
