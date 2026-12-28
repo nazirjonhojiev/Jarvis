@@ -84,6 +84,9 @@ jobs:
           import android.widget.ScrollView
           import org.json.JSONArray
           import org.json.JSONObject
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.view.View
           import java.net.HttpURLConnection
           import java.net.URL
           import android.content.Intent
@@ -104,36 +107,54 @@ jobs:
           class MainActivity : Activity() {
               private lateinit var tts: TextToSpeech
               private lateinit var output: TextView
+              private lateinit var orb: View
+              private lateinit var scroll: ScrollView
               private val ru = Locale("ru", "RU")
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  val cyan = Color.parseColor("#2EE6D6")
                   output = TextView(this).apply {
-                      text = "Нажмите и говорите"
-                      textSize = 20f
-                      gravity = Gravity.CENTER
-                      setPadding(40, 40, 40, 80)
+                      textSize = 17f
+                      setTextColor(Color.WHITE)
+                      setTextIsSelectable(true)
                   }
-                  val button = Button(this).apply {
-                      text = "🎤 Джарвис"
-                      textSize = 24f
-                      setOnClickListener { listen() }
+                  orb = View(this).apply {
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#0B2A3A"))
+                          setStroke(12, cyan)
+                      }
                   }
-                  val keyButton = Button(this).apply {
-              text = "Ключ ИИ"
-              setOnClickListener { askKey() }
-          }
-                  val box = LinearLayout(this).apply {
+                  scroll = ScrollView(this).apply { addView(output) }
+                  val input = EditText(this).apply {
+                      hint = "Сообщение"
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                  }
+                  fun button(label: String, action: () -> Unit) = Button(this).apply {
+                      text = label
+                      setOnClickListener { action() }
+                  }
+                  val row = LinearLayout(this).apply {
+                      addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+                      addView(button("➤") {
+                          val t = input.text.toString().trim()
+                          if (t.isNotEmpty()) { input.setText(""); send(t) }
+                      })
+                  }
+                  setContentView(LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      gravity = Gravity.CENTER
-                      addView(output)
-                      addView(button)
-                    addView(keyButton)
-                  }
-                  setContentView(ScrollView(this).apply {
-                    isFillViewport = true
-                    addView(box)
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setBackgroundColor(Color.parseColor("#070B14"))
+                      setPadding(32, 48, 32, 32)
+                      addView(orb, LinearLayout.LayoutParams(180, 180))
+                      addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                      addView(row, LinearLayout.LayoutParams(-1, -2))
+                      addView(button("🎤 Говорить") { tts.stop(); listen() })
+                      addView(button("Ключ ИИ") { askKey() })
                   })
+                  show(get("log").ifEmpty { "Здравствуйте, сэр." })
                   tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts.language = ru }
               }
 
@@ -152,11 +173,18 @@ jobs:
                   if (request != 1 || result != RESULT_OK) return
                   val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                       ?.firstOrNull() ?: return
-                  handle(text.lowercase(ru))
+                  send(text)
               }
 
               private fun handle(c: String) {
                   when {
+                      c.startsWith("запомни ") -> { add("memory", c.substringAfter(" ")); say("Запомнил") }
+                      "что ты помнишь" in c -> say(get("memory").ifEmpty { "Память пуста" })
+                      "забудь всё" in c || "забудь все" in c -> { put("memory", ""); say("Память очищена") }
+                      c.startsWith("добавь задачу ") -> { add("tasks", c.substringAfter("задачу ")); say("Задача добавлена") }
+                      "мои задачи" in c -> say(get("tasks").ifEmpty { "Задач нет" })
+                      "удали задачи" in c -> { put("tasks", ""); say("Задачи удалены") }
+                      "новый чат" in c -> { put("log", ""); say("Начинаем сначала") }
                       "фонарик" in c -> torch("выключи" !in c)
                       "заряд" in c || "батаре" in c -> {
                           val b = getSystemService(BATTERY_SERVICE) as BatteryManager
@@ -205,6 +233,22 @@ jobs:
                   }
               }
 
+              private fun get(k: String) = prefs().getString(k, "") ?: ""
+              private fun put(k: String, v: String) = prefs().edit().putString(k, v).apply()
+              private fun add(k: String, v: String) = put(k, (get(k) + "\n• " + v).trim())
+              private fun show(t: String) {
+                  output.text = t
+                  scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+              }
+              private fun log(line: String) {
+                  put("log", (get("log") + "\n\n" + line).takeLast(6000).trim())
+                  show(get("log"))
+              }
+              private fun send(t: String) {
+                  log("Вы: " + t)
+                  handle(t.lowercase(ru))
+              }
+
               private fun torch(on: Boolean) {
                   try {
                       val m = getSystemService(CAMERA_SERVICE) as CameraManager
@@ -231,7 +275,10 @@ jobs:
               private fun askAi(q: String) {
                   val key = prefs().getString("key", "") ?: ""
                   if (key.isEmpty()) { say("Добавьте ключ ИИ кнопкой внизу"); return }
-                  output.text = "Думаю..."
+                  show(get("log") + "\n\nДумаю...")
+                  orb.animate().scaleX(1.3f).scaleY(1.3f).setDuration(600).start()
+                  val context = "Память: " + get("memory") + "\nЗадачи: " + get("tasks") +
+                      "\nРазговор: " + get("log").takeLast(3000)
                   Thread {
                       val answer = try {
                           val con = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
@@ -242,7 +289,7 @@ jobs:
                           con.doOutput = true
                           con.setRequestProperty("Content-Type", "application/json")
                           con.setRequestProperty("x-goog-api-key", key)
-                          val part = JSONObject().put("text", "Ответь по-русски, кратко, без разметки: " + q)
+                          val part = JSONObject().put("text", "Ты Джарвис. Отвечай кратко, без разметки, на языке пользователя.\n" + context + "\nВопрос: " + q)
                           val body = JSONObject().put("contents",
                               JSONArray().put(JSONObject().put("parts", JSONArray().put(part))))
                           con.outputStream.use { it.write(body.toString().toByteArray()) }
@@ -252,7 +299,9 @@ jobs:
                               .getJSONObject("content").getJSONArray("parts")
                               .getJSONObject(0).getString("text")
                       } catch (e: Exception) { "Нет связи с ИИ" }
-                      runOnUiThread { if (!isDestroyed) say(answer) }
+                      runOnUiThread {
+                          if (!isDestroyed) { orb.animate().scaleX(1f).scaleY(1f).start(); say(answer) }
+                      }
                   }.start()
               }
 
@@ -264,7 +313,7 @@ jobs:
               }
 
               private fun say(s: String) {
-                  output.text = s
+                  log("Джарвис: " + s)
                   tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
               }
 
